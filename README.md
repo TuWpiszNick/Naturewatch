@@ -32,7 +32,7 @@ These updates now should make it easier for community members to adapt and updat
 # How to install
 
 1. Either clone the repository and build software locally, fork the repository and run the Github Actions build, or download the latest commit build.
-2. Uncompress the built zip file and burn this to an SD card. We recommend using [Raspberry Pi Imager](https://www.raspberrypi.com/software/) for this.
+2. Uncompress the built `.zip` / `.img.gz` archive and burn the `.img` file to an SD card. We recommend using [Raspberry Pi Imager](https://www.raspberrypi.com/software/) for this.
 
 ## Configuring the wifi setup
 

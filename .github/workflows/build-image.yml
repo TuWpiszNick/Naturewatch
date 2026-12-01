@@ -1,101 +1,154 @@
 ---
 name: Build Image
-on: [push, pull_request, workflow_dispatch]
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+    paths-ignore:
+      - "**.md"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/pull_request_template.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - name: Install Dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install coreutils p7zip-full qemu-user-static python3-git
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            coreutils \
+            p7zip-full \
+            qemu-user-static \
+            python3-git \
+            rsync
 
       - name: Checkout CustomPiOS
-        uses: actions/checkout@v2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: "guysoft/CustomPiOS"
-          ref: devel
+          ref: 70f78ee8e52906595bf6dfb4941c241ede1e7246 # devel
           path: CustomPiOS
+          persist-credentials: false
 
       - name: Checkout Project Repository
-        uses: actions/checkout@v2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ github.repository }}
           path: repository
+          persist-credentials: false
 
-      - name: Setup node
-        uses: actions/setup-node@v3
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 12
+          # Matches install_node.sh; react-scripts 3.0.1 uses Webpack 4 / OpenSSL 1.1.
+          node-version: 16
 
       - name: Build React frontend
+        working-directory: repository/naturewatch_camera_server/static/client
         run: |
-          pushd repository/naturewatch_camera_server/static/client
-          npm i -y
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
           npm run build
-          popd
 
-      - name: Download Raspbian Image
+      - name: Cache Raspberry Pi OS base image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: repository/os/image/2024-11-19-raspios-bookworm-armhf-lite.img.xz
+          key: raspios-bookworm-armhf-lite-2024-11-19-1dacc70cc09162c995020ac1739ee60e6843cf2bfb393654e694e3f017d781bb
+
+      - name: Download and verify Raspbian Image
+        working-directory: repository/os/image
+        env:
+          IMAGE_FILE: 2024-11-19-raspios-bookworm-armhf-lite.img.xz
+          IMAGE_URL: https://downloads.raspberrypi.org/raspios_lite_armhf/images/raspios_lite_armhf-2024-11-19/2024-11-19-raspios-bookworm-armhf-lite.img.xz
+          IMAGE_SHA256: 1dacc70cc09162c995020ac1739ee60e6843cf2bfb393654e694e3f017d781bb
         run: |
-          cd repository/os/image
-          wget -q -c --trust-server-names 'https://downloads.raspberrypi.org/raspios_lite_armhf/images/raspios_lite_armhf-2024-11-19/2024-11-19-raspios-bookworm-armhf-lite.img.xz'
+          if [ ! -f "$IMAGE_FILE" ]; then
+            wget -nv --tries=3 --retry-connrefused -O "$IMAGE_FILE" "$IMAGE_URL"
+          fi
+          echo "$IMAGE_SHA256  $IMAGE_FILE" | sha256sum -c -
 
       - name: Update CustomPiOS Paths
-        run: |
-          cd repository/os
-          ../../CustomPiOS/src/update-custompios-paths
+        working-directory: repository/os
+        run: ../../CustomPiOS/src/update-custompios-paths
 
       - name: Copy NaturewatchCameraServer to CustomPiOS directory
         run: |
-          cp -r repository /tmp/NaturewatchCameraServer
-          rm -rf /tmp/NaturewatchCameraServer/os
-          # Remove nodejs build files
-          rm -rf /tmp/NaturewatchCameraServer/naturewatch_camera_server/static/client/node_modules
-          # Move the project within a new directory
-          cp -r /tmp/NaturewatchCameraServer repository/os/modules/naturewatchcamera/filesystem/home/pi
-          rm -rf /tmp/NaturewatchCameraServer
-          ls repository/os/modules/naturewatchcamera/filesystem/home/pi/NaturewatchCameraServer
+          DEST="repository/os/modules/naturewatchcamera/filesystem/home/pi/NaturewatchCameraServer"
+          rm -rf "$DEST"
+          mkdir -p "$DEST"
+          rsync -a \
+            --exclude='.git/' \
+            --exclude='/os/' \
+            --exclude='/naturewatch_camera_server/static/client/node_modules/' \
+            repository/ "$DEST/"
+          ls -la "$DEST"
 
       - name: Build Image
+        working-directory: repository/os
         run: |
-          export BASE_IMAGE_ENLARGEROOT=2000
-          # Password set in os/config
-          # export AUTO_HOTSPOT_NAME=MyNaturewatch
-          # export AUTO_HOTSPOT_PASSWORD=badgersandfoxes
-          sudo modprobe loop && cd repository/os
-          sudo bash -x ./build_dist
+          sudo modprobe loop
+          sudo bash ./build_dist
 
-      - name: Copy Output
-        run: cp ${{ github.workspace }}/repository/os/workspace/*lite.img mynaturewatch-camera.img
+      - name: Prepare Output
+        env:
+          WORKSPACE: ${{ github.workspace }}
+        run: |
+          shopt -s nullglob
+          images=("$WORKSPACE"/repository/os/workspace/*.img)
+          if [ "${#images[@]}" -ne 1 ]; then
+            echo "Expected exactly 1 built .img file, found ${#images[@]}: ${images[*]}" >&2
+            exit 1
+          fi
+          mv "${images[0]}" "$WORKSPACE/mynaturewatch-camera.img"
+          gzip "$WORKSPACE/mynaturewatch-camera.img"
 
-      - name: Zip Output
-        run: gzip mynaturewatch-camera.img
-      - uses: actions/upload-artifact@v4
+      - name: Upload Image Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mynaturewatch-camera.img.gz
           path: mynaturewatch-camera.img.gz
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Create Release
-        id: create_release
-        uses: actions/create-release@v1
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download Image Artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          tag_name: ${{ github.ref }}
-          release_name: My Naturewatch Camera ${{ github.ref }}
-          draft: true
-          prerelease: false
+          name: mynaturewatch-camera.img.gz
 
-      - name: Upload Release
-        id: upload-release-asset
-        uses: actions/upload-release-asset@v1
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Create Draft Release and Upload Asset
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }} # This pulls from the CREATE RELEASE step above, referencing it's ID to get its outputs object, which include a `upload_url`. See this blog post for more info: https://jasonet.co/posts/new-features-of-github-actions/#passing-data-to-future-steps
-          asset_path: mynaturewatch-camera.img.gz
-          asset_name: mynaturewatch-camera.img.gz
-          asset_content_type: application/octet-stream
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG_NAME" mynaturewatch-camera.img.gz \
+            --draft \
+            --title "My Naturewatch Camera $TAG_NAME" \
+            --generate-notes
