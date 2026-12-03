@@ -46,32 +46,40 @@ mkdir -p $INSTALLATION_PATH/NaturewatchCameraServer >/dev/null 2>&1
 cp -r $DIR $INSTALLATION_PATH >/dev/null 2>&1
 
 # Update and upgrade
+export DEBIAN_FRONTEND=noninteractive
 apt-get clean
 apt-get update
-apt-get upgrade -y
-apt-get dist-upgrade -y
+apt-get -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" upgrade -y
+apt-get -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" dist-upgrade -y
 
 # Install extra packages (with specific versions) to avoid breaking the system:
 # apt list python3-picamera2 git python3-pip python3-libcamera libcap-dev ffmpeg python3-flask python3-numpy python3-opencv python3-kms++ --installed
 apt-get install -y python3-picamera2 --no-install-recommends
-apt-get install -y git python3-pip python3-libcamera libcap-dev ffmpeg python3-flask python3-numpy python3-opencv python3-kms++
+apt-get install -y git python3-pip python3-venv python3-libcamera libcap-dev ffmpeg python3-flask python3-numpy python3-opencv python3-kms++
 
 # Setup a venv
-python -m venv --system-site-packages ${INSTALLATION_PATH}/NaturewatchCameraServer/.venv
+python3 -m venv --system-site-packages "${INSTALLATION_PATH}/NaturewatchCameraServer/.venv"
 
 # Remove unnecessary packages
 apt-get autoremove -y
 
-pushd $INSTALLATION_PATH
+pushd "$INSTALLATION_PATH"
 pushd NaturewatchCameraServer
 
 # Install python dependencies
-${INSTALLATION_PATH}/NaturewatchCameraServer/.venv/bin/pip install -r requirements.txt
+"${INSTALLATION_PATH}/NaturewatchCameraServer/.venv/bin/pip" install -r requirements.txt
 
 echo "Adding services"
-# Allows to reinstall the service
-systemctl stop python.naturewatch.service >/dev/null 2>&1
-systemctl stop wifisetup.service >/dev/null 2>&1
+IS_LIVE_SYSTEMD=false
+if [ -d /run/systemd/system ] && ! { command -v ischroot >/dev/null 2>&1 && ischroot; }; then
+    IS_LIVE_SYSTEMD=true
+fi
+
+if [ "$IS_LIVE_SYSTEMD" = true ]; then
+    # Allows to reinstall the service on a live system
+    systemctl stop python.naturewatch.service >/dev/null 2>&1 || true
+    systemctl stop wifisetup.service >/dev/null 2>&1 || true
+fi
 
 # Copy service files to /etc/systemd/system and replace ${path} with the installation path root
 TEMPLATES="${DIR}/helpers"
@@ -84,11 +92,13 @@ popd
 echo "Enabling and starting services"
 chmod 644 /etc/systemd/system/python.naturewatch.service
 chmod 644 /etc/systemd/system/wifisetup.service
-systemctl daemon-reload
 systemctl enable python.naturewatch.service
 systemctl enable wifisetup.service
-systemctl start python.naturewatch.service
-systemctl start wifisetup.service
+if [ "$IS_LIVE_SYSTEMD" = true ]; then
+    systemctl daemon-reload
+    systemctl start python.naturewatch.service
+    systemctl start wifisetup.service
+fi
 
 # Add Watchdog script to crontab
 (crontab -l 2>/dev/null; echo "# Start watchdog script at boot time") | crontab -

@@ -32,11 +32,15 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get -o Acquire::Retries=3 update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --force-confdef --force-confold --no-install-recommends \
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            -o Dpkg::Options::="--force-confdef" \
+            -o Dpkg::Options::="--force-confold" \
+            --no-install-recommends \
             coreutils \
             p7zip-full \
             qemu-user-static \
             python3-git \
+            python3-yaml \
             rsync
 
       - name: Checkout CustomPiOS
@@ -107,7 +111,22 @@ jobs:
         working-directory: repository/os
         run: |
           sudo modprobe loop
-          sudo bash ./build_dist
+          if ! sudo bash ./build_dist; then
+            if [ -f build.log ]; then
+              echo "=== Last 120 lines of build.log ===" >&2
+              tail -n 120 build.log >&2
+            fi
+            exit 1
+          fi
+
+      - name: Upload Build Log on Failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: custompios-build-log
+          path: repository/os/build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Prepare Output
         env:
