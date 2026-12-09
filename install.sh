@@ -46,6 +46,9 @@ cp -r $DIR $INSTALLATION_PATH >/dev/null 2>&1
 # dependency installs and autoremove (not only upgrade/dist-upgrade).
 export DEBIAN_FRONTEND=noninteractive
 export APT_LISTCHANGES_FRONTEND=none
+# ucf handles some package configuration prompts (including initramfs.conf)
+# independently of dpkg, so dpkg's --force-confold option does not cover it.
+export UCF_FORCE_CONFFOLD=1
 apt_get() {
     apt-get -o Dpkg::Options::="--force-confdef" \
         -o Dpkg::Options::="--force-confold" "$@"
