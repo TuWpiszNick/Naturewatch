@@ -17,18 +17,15 @@ echo "Installation path: $INSTALLATION_PATH"
 
 # Get install.sh parent directory
 SOURCE="${BASH_SOURCE:-0}"
-while [ -h "$SOURCE" ]; do # resolve $SOURCE until the file is no longer a symlink
+while [ -h "$SOURCE" ]; do
     DIR="$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )"
     SOURCE="$(readlink "$SOURCE")"
-    # if $SOURCE was a relative symlink, we need to resolve it relative to the path where the symlink file was located
     [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
 done
 DIR="$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )"
 
 # Append to config file /boot/config.txt
 CONFIG_FILE="/boot/firmware/config.txt"
-# echo -e "\n" >> $CONFIG_FILE
-# echo -e "max_usb_current=1" >> $CONFIG_FILE # It's the default behaviour.
 echo -e "\n# Deactivate the activity LED\ndtparam=act_led_trigger=none" >> $CONFIG_FILE
 echo -e "dtparam=act_led_activelow=on" >> $CONFIG_FILE
 echo -e "# Set CPU speed to 600MHz - fixes unstable WiFi issue" >> $CONFIG_FILE
@@ -45,15 +42,20 @@ echo -e "arm_freq=600" >> $CONFIG_FILE
 mkdir -p $INSTALLATION_PATH/NaturewatchCameraServer >/dev/null 2>&1
 cp -r $DIR $INSTALLATION_PATH >/dev/null 2>&1
 
-# Update and upgrade
+# Update and upgrade non-interactively.  Use the existing package versions for
+# conffiles: an automated image build must never stop to ask which file to keep.
 export DEBIAN_FRONTEND=noninteractive
+export APT_LISTCHANGES_FRONTEND=none
 apt-get clean
 apt-get update
-apt-get -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" upgrade -y
-apt-get -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" dist-upgrade -y
+apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" -o APT::Get::List-Cleanup=0 upgrade
+apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" -o APT::Get::List-Cleanup=0 dist-upgrade
+
+# Finish any packages interrupted by a previous failed installation.
+dpkg --configure -a --force-confdef --force-confold || true
+apt-get -y -f install
 
 # Install extra packages (with specific versions) to avoid breaking the system:
-# apt list python3-picamera2 git python3-pip python3-libcamera libcap-dev ffmpeg python3-flask python3-numpy python3-opencv python3-kms++ --installed
 apt-get install -y python3-picamera2 --no-install-recommends
 apt-get install -y git python3-pip python3-venv python3-libcamera libcap-dev ffmpeg python3-flask python3-numpy python3-opencv python3-kms++
 
@@ -103,4 +105,3 @@ fi
 # Add Watchdog script to crontab
 (crontab -l 2>/dev/null; echo "# Start watchdog script at boot time") | crontab -
 (crontab -l 2>/dev/null; echo "@reboot ${TEMPLATES}/watchdog.sh > /dev/null 2>&1") | crontab -
-
