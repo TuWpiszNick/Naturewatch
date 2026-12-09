@@ -42,28 +42,34 @@ echo -e "arm_freq=600" >> $CONFIG_FILE
 mkdir -p $INSTALLATION_PATH/NaturewatchCameraServer >/dev/null 2>&1
 cp -r $DIR $INSTALLATION_PATH >/dev/null 2>&1
 
-# Update and upgrade non-interactively.  Use the existing package versions for
-# conffiles: an automated image build must never stop to ask which file to keep.
+# Keep every package operation in this image build non-interactive, including
+# dependency installs and autoremove (not only upgrade/dist-upgrade).
 export DEBIAN_FRONTEND=noninteractive
 export APT_LISTCHANGES_FRONTEND=none
-apt-get clean
-apt-get update
-apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" -o APT::Get::List-Cleanup=0 upgrade
-apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" -o APT::Get::List-Cleanup=0 dist-upgrade
+apt_get() {
+    apt-get -o Dpkg::Options::="--force-confdef" \
+        -o Dpkg::Options::="--force-confold" "$@"
+}
 
-# Finish any packages interrupted by a previous failed installation.
-dpkg --configure -a --force-confdef --force-confold || true
-apt-get -y -f install
+apt_get clean
+apt_get update
+apt_get -y -o APT::Get::List-Cleanup=0 upgrade
+apt_get -y -o APT::Get::List-Cleanup=0 dist-upgrade
+
+# Finish any packages interrupted by a previous failed installation. Do not
+# ignore dpkg errors: failing here is safer than producing a broken image.
+dpkg --configure -a --force-confdef --force-confold
+apt_get -y -f install
 
 # Install extra packages (with specific versions) to avoid breaking the system:
-apt-get install -y python3-picamera2 --no-install-recommends
-apt-get install -y git python3-pip python3-venv python3-libcamera libcap-dev ffmpeg python3-flask python3-numpy python3-opencv python3-kms++
+apt_get install -y python3-picamera2 --no-install-recommends
+apt_get install -y git python3-pip python3-venv python3-libcamera libcap-dev ffmpeg python3-flask python3-numpy python3-opencv python3-kms++
 
 # Setup a venv
 python3 -m venv --system-site-packages "${INSTALLATION_PATH}/NaturewatchCameraServer/.venv"
 
 # Remove unnecessary packages
-apt-get autoremove -y
+apt_get autoremove -y
 
 pushd "$INSTALLATION_PATH"
 pushd NaturewatchCameraServer
